@@ -3,11 +3,73 @@ syntax = "proto3";
 package dbclient.redis;
 
 message RedisObject {
-  enum Type {
-    TYPE_UNSPECIFIED = 0;
-    STRING = 1;
-  }
-  string name = 1;
-  Type obj_type = 2;
+  repeated RedisObjectKey keys = 1;
 }
 
+message RedisObjectKey {
+  RedisObjectKeyDescriptor descriptor = 1;
+}
+
+message RedisObjectKeyDescriptor {
+  string key = 1;
+}
+
+message RedisRecord {
+  oneof record {
+    RedisRecordString string = 1;
+    RedisRecordList list = 2;
+    RedisRecordSet set = 3;
+    RedisRecordZSet zset = 4;
+    RedisRecordHash hash = 5;
+    RedisRecordJson json = 6;
+    RedisRecordStream stream = 7;
+  }
+}
+
+message RedisRecordString {
+  RedisValue value = 1;
+}
+
+message RedisRecordList {
+  repeated RedisValue value = 1;
+}
+
+message RedisRecordSet {
+  repeated RedisValue value = 1;
+}
+
+message RedisRecordZSet {
+  repeated RedisValue value = 1;
+}
+
+message RedisRecordHash {
+  repeated RedisRecordHashPair value = 1;
+}
+
+message RedisRecordHashPair {
+  RedisValue key = 1;
+  RedisValue value = 2;
+}
+
+message RedisRecordJson {
+  RedisValue value = 1;
+}
+
+message RedisRecordStream {
+  RedisValue value = 1;
+}
+
+message RedisValue {
+  oneof value {
+    RedisValueString string = 1;
+    RedisValueBytes bytes = 2;
+  }
+}
+
+message RedisValueString {
+  optional string value = 1;
+}
+
+message RedisValueBytes {
+  optional bytes value = 2;
+}

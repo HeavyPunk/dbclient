@@ -5,6 +5,7 @@ use crate::core::dbclient::connector::{
     self, Connector, ConnectorError, ExecuteRawQueryResult, ListAllItemsFromObjectResult,
 };
 use crate::core::dbclient::postgresql::connector_impl::PostgresConnector;
+use crate::core::dbclient::redis::connector_impl::RedisConnector;
 use crate::core::proto::common::{DbObjectDescriptor, DbRecord};
 use crate::core::proto::objects::{GetObjectOfDecriptorRequest, GetObjectOfDecriptorResponse};
 use crate::core::proto::queries::{
@@ -85,8 +86,12 @@ impl ObjectsServer {
     }
 
     fn resolve_connector(conn: &Connection) -> Box<dyn Connector> {
-        let conn: Box<_> = match conn.connection_type {
-            crate::config::ConnectionType::Redis => todo!(),
+        let conn: Box<dyn Connector> = match conn.connection_type {
+            crate::config::ConnectionType::Redis => Box::new(RedisConnector {
+                config: super::dbclient::redis::connector_impl::RedisConfig {
+                    uri: conn.connection_string.clone()
+                }
+            }),
             crate::config::ConnectionType::Postgres => Box::new(PostgresConnector {
                 config: super::dbclient::postgresql::connector_impl::PostgresConfig {
                     uri: conn.connection_string.clone(),
@@ -239,8 +244,12 @@ impl QueriesServer {
     }
 
     fn resolve_connector(conn: &Connection) -> Box<dyn Connector> {
-        let conn: Box<_> = match conn.connection_type {
-            crate::config::ConnectionType::Redis => todo!(),
+        let conn: Box<dyn Connector> = match conn.connection_type {
+            crate::config::ConnectionType::Redis => Box::new(RedisConnector {
+                config: super::dbclient::redis::connector_impl::RedisConfig {
+                    uri: conn.connection_string.clone()
+                }
+            }),
             crate::config::ConnectionType::Postgres => Box::new(PostgresConnector {
                 config: super::dbclient::postgresql::connector_impl::PostgresConfig {
                     uri: conn.connection_string.clone(),

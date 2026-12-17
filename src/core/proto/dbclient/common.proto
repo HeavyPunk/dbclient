@@ -9,6 +9,7 @@ import "redis.proto";
 message DbRecord {
   oneof specification {
     postgresql.PostgresRecord postgres = 1;
+    redis.RedisRecord redis = 2;
   }
 }
 
@@ -22,11 +23,13 @@ message DbObject {
 message DbObjectDescriptor {
   oneof descriptor {
     postgresql.PostgresObjectDescriptor postgres = 1;
+    redis.RedisObjectKeyDescriptor redis = 2;
   }
 }
 
 message DbField {
   oneof field {
     postgresql.PostgresField postgres = 1;
+    redis.RedisValue redis = 2;
   }
 }

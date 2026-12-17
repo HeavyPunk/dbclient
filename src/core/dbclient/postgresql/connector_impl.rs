@@ -561,21 +561,11 @@ impl Connector for PostgresConnector {
         &mut self,
         req: proto::common::DbObjectDescriptor,
     ) -> Result<proto::common::DbObject, crate::core::dbclient::connector::ConnectorError> {
-        let descriptor = match req.descriptor {
-            Some(proto::common::db_object_descriptor::Descriptor::Postgres(descriptor)) => {
-                descriptor.descriptor.ok_or(
-                    crate::core::dbclient::connector::ConnectorError::InvalidRequest(
-                        "empty PostgreSQL descriptor",
-                    ),
-                )?
-            }
-            None => {
-                return Err(
-                    crate::core::dbclient::connector::ConnectorError::InvalidRequest(
-                        "empty descriptor",
-                    ),
-                );
-            }
+        let Some(
+            proto::common::db_object_descriptor::Descriptor::Postgres(
+                proto::postgresql::PostgresObjectDescriptor { descriptor: Some(descriptor) }
+        )) = req.descriptor else {
+            return Err(crate::core::dbclient::connector::ConnectorError::InvalidRequest("empty descriptor"));
         };
 
         let (client, connection) = tokio_postgres::connect(&self.config.uri, NoTls).await?;

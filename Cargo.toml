@@ -20,7 +20,7 @@ futures = "0.3"
 log = "0.4"
 
 #db clients
-redis = { version = "0.31" }
+redis = { version = "0.31", features = ["tokio-comp"] }
 tokio-postgres = "0.7"
 flexi_logger = "0.31.10"
 dirs = "7.0"

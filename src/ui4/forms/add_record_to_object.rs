@@ -5,7 +5,7 @@ use iocraft::{
     hooks::{State, UseComponentRect, UseRef, UseState, UseTerminalEvents},
 };
 
-use crate::{core::proto, ui4::app_state::QueryResultCmd};
+use crate::{core::proto, ui4::{app_state::QueryResultCmd, forms::drafts_into_fields}};
 
 #[derive(Default, Props)]
 pub struct AddRecordToObjectFormProps {
@@ -104,25 +104,15 @@ pub fn AddRecordToObjectForm(
                         return;
                     };
                     let drafts = drafts_for_submit.read();
-                    let valid = drafts.iter().enumerate().all(|(index, input)| {
-                        let Some(initial_field) = field_at(&specification, index) else {
-                            return false;
-                        };
-                        let Some(initial_field) = initial_field.field.as_ref() else {
-                            return false;
-                        };
-                        let Ok(value) = proto::common::db_field::Field::field_from_string(input, initial_field) else {
-                            log::warn!(target: "add_record_to_object", "Invalid field value: `{}`", input);
-                            return false;
-                        };
-                        let Some(field) = field_at_mut_postgres(&mut specification, index) else {
-                            return false;
-                        };
-                        let proto::common::db_field::Field::Postgres(value) = value;
-                        field.field = value.field;
-                        true
-                    });
-                    if !valid {
+                    let initial_fields = (0..drafts.len())
+                        .map(|index| field_at(&specification, index))
+                        .collect::<Option<Vec<_>>>();
+                    let Some(initial_fields) = initial_fields else { return; };
+                    let Ok(fields) = drafts_into_fields(&drafts, &initial_fields) else {
+                        log::warn!(target: "add_record_to_object", "Invalid field value");
+                        return;
+                    };
+                    if !apply_fields_to_specification(&mut specification, fields) {
                         return;
                     }
                     let record = specification_into_record(specification);
@@ -360,21 +350,28 @@ fn field_at(
     }
 }
 
-fn field_at_mut_postgres(
+fn apply_fields_to_specification(
     specification: &mut proto::common::db_object::Specification,
-    index: usize,
-) -> Option<&mut proto::postgresql::PostgresField> {
+    fields: Vec<proto::common::DbField>,
+) -> bool {
     match specification {
         proto::common::db_object::Specification::Postgres(postgres) => {
-            match postgres.object.as_mut()? {
-                proto::postgresql::postgres_object::Object::Table(table) => table
-                    .columns
-                    .get_mut(index)
-                    .and_then(|column| column.field.as_mut()),
-                proto::postgresql::postgres_object::Object::Database(_)
-                | proto::postgresql::postgres_object::Object::Schema(_) => None,
+            let Some(proto::postgresql::postgres_object::Object::Table(table)) =
+                postgres.object.as_mut()
+            else {
+                return false;
+            };
+            if table.columns.len() != fields.len() {
+                return false;
             }
+            for (column, field) in table.columns.iter_mut().zip(fields) {
+                let Some(proto::common::db_field::Field::Postgres(field)) = field.field else {
+                    return false;
+                };
+                column.field = Some(field);
+            }
+            true
         }
-        proto::common::db_object::Specification::Redis(_) => None,
+        proto::common::db_object::Specification::Redis(_) => false,
     }
 }

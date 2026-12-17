@@ -1,10 +1,11 @@
 use std::{sync::Arc, time::Duration};
 
 use iocraft::{
-    AnyElement, Color, Hooks, KeyCode, KeyEvent, KeyEventKind, Props, TerminalEvent, component,
+    component,
     components::{BorderStyle, View},
     element,
     hooks::{UseFuture, UseState, UseTerminalEvents},
+    AnyElement, Color, Hooks, KeyCode, KeyEvent, KeyEventKind, Props, TerminalEvent,
 };
 use tokio::sync::Mutex;
 
@@ -19,8 +20,6 @@ use crate::{
     },
 };
 
-type DbFileTreeNode = FileTreeNode<proto::postgresql::PostgresObjectDescriptor>;
-
 #[derive(Default, Props)]
 pub struct DbObjectsProps {
     pub objects_client: Option<Arc<dyn proto::objects::ObjectsService + Send + Sync>>,
@@ -32,22 +31,58 @@ fn name<T>(descriptor: Option<&T>, get_name: impl FnOnce(&T) -> &str) -> String 
     descriptor.map(get_name).unwrap_or("<unnamed>").to_string()
 }
 
-fn collection_node(name: &str, children: Vec<DbFileTreeNode>) -> Option<DbFileTreeNode> {
-    (!children.is_empty()).then(|| DbFileTreeNode::new(format!("▸ {name}"), children))
+fn collection_node(
+    name: &str,
+    children: Vec<FileTreeNode<common::DbObjectDescriptor>>,
+) -> Option<FileTreeNode<common::DbObjectDescriptor>> {
+    (!children.is_empty()).then(|| FileTreeNode::new(format!("▸ {name}"), children))
 }
 
 fn specification_node(
     specification: Specification,
     state: Arc<Mutex<AppState>>,
     cmd_pipe: tokio::sync::mpsc::Sender<QueryResultCmd>,
-) -> DbFileTreeNode {
+) -> FileTreeNode<common::DbObjectDescriptor> {
     match specification {
-        Specification::Redis(redis) => {
-            DbFileTreeNode::new(format!("Redis: {}", redis.name), vec![])
-        }
+        Specification::Redis(proto::redis::RedisObject { keys }) => FileTreeNode::new(
+            "Redis keys",
+            keys.into_iter()
+                .map(|key| {
+                    let mut node = FileTreeNode::new(
+                        format!("{}", name(key.descriptor.as_ref(), |d| &d.key)),
+                        vec![],
+                    );
+                    if let Some(descriptor) = key.descriptor {
+                        let state = state.clone();
+                        let cmd_pipe = cmd_pipe.clone();
+                        node = node.with_context(common::DbObjectDescriptor {
+                            descriptor: Some(common::db_object_descriptor::Descriptor::Redis(
+                                descriptor,
+                            )),
+                        })
+                        .on_enter(move |ctx| {
+                            {
+                                let desc = ctx.descriptor;
+                                let mut state =
+                                    tokio::task::block_in_place(|| state.blocking_lock());
+                                state.selected_object = Some(desc);
+                            }
+                            if let Err(e) = tokio::task::block_in_place(|| {
+                                cmd_pipe.blocking_send(
+                                    super::app_state::QueryResultCmd::ListAllItemsFromObject,
+                                )
+                            }) {
+                                log::warn!(target: "db_object", "Error on list all items from object {e}");
+                            }
+                        });
+                    }
+                    node
+                })
+                .collect(),
+        ),
         Specification::Postgres(postgres) => match postgres.object {
             Some(proto::postgresql::postgres_object::Object::Database(database)) => {
-                let mut node = DbFileTreeNode::new(
+                let mut node = FileTreeNode::new(
                     format!("⛁ {}", name(database.descriptor.as_ref(), |d| &d.name)),
                     database
                         .schemas
@@ -66,12 +101,14 @@ fn specification_node(
                         .collect(),
                 );
                 if let Some(descriptor) = database.descriptor {
-                    node = node.with_context(proto::postgresql::PostgresObjectDescriptor {
-                        descriptor: Some(
-                            proto::postgresql::postgres_object_descriptor::Descriptor::Database(
-                                descriptor,
-                            ),
-                        ),
+                    node = node.with_context(common::DbObjectDescriptor {
+                        descriptor: Some(common::db_object_descriptor::Descriptor::Postgres(
+                            proto::postgresql::PostgresObjectDescriptor {
+                                descriptor: Some(
+                                    proto::postgresql::postgres_object_descriptor::Descriptor::Database(descriptor),
+                                ),
+                            },
+                        )),
                     });
                 }
                 node
@@ -96,17 +133,17 @@ fn specification_node(
                 let views = schema
                     .views
                     .into_iter()
-                    .map(|view| DbFileTreeNode::new(format!("◉ {}", view.name), vec![]))
+                    .map(|view| FileTreeNode::new(format!("◉ {}", view.name), vec![]))
                     .collect();
                 let materialized_views = schema
                     .materialized_views
                     .into_iter()
-                    .map(|view| DbFileTreeNode::new(format!("◉ {}", view.name), vec![]))
+                    .map(|view| FileTreeNode::new(format!("◉ {}", view.name), vec![]))
                     .collect();
                 let functions = schema
                     .functions
                     .into_iter()
-                    .map(|function| DbFileTreeNode::new(format!("ƒ {}", function.name), vec![]))
+                    .map(|function| FileTreeNode::new(format!("ƒ {}", function.name), vec![]))
                     .collect();
 
                 let children = [
@@ -119,17 +156,19 @@ fn specification_node(
                 .flatten()
                 .collect();
 
-                let mut node = DbFileTreeNode::new(
+                let mut node = FileTreeNode::new(
                     format!(" {}", name(schema.descriptor.as_ref(), |d| &d.name)),
                     children,
                 );
                 if let Some(descriptor) = schema_descriptor {
-                    node = node.with_context(proto::postgresql::PostgresObjectDescriptor {
-                        descriptor: Some(
-                            proto::postgresql::postgres_object_descriptor::Descriptor::Schema(
-                                descriptor,
-                            ),
-                        ),
+                    node = node.with_context(common::DbObjectDescriptor {
+                        descriptor: Some(common::db_object_descriptor::Descriptor::Postgres(
+                            proto::postgresql::PostgresObjectDescriptor {
+                                descriptor: Some(
+                                    proto::postgresql::postgres_object_descriptor::Descriptor::Schema(descriptor),
+                                ),
+                            },
+                        )),
                     });
                 }
                 node
@@ -139,17 +178,17 @@ fn specification_node(
                 let columns = table
                     .columns
                     .into_iter()
-                    .map(|column| DbFileTreeNode::new(format!("│ {}", column.name), vec![]))
+                    .map(|column| FileTreeNode::new(format!("│ {}", column.name), vec![]))
                     .collect();
                 let constraints = table
                     .constrains
                     .into_iter()
-                    .map(|constraint| DbFileTreeNode::new(format!("⚿ {}", constraint.name), vec![]))
+                    .map(|constraint| FileTreeNode::new(format!("⚿ {}", constraint.name), vec![]))
                     .collect();
                 let indexes = table
                     .indexes
                     .into_iter()
-                    .map(|index| DbFileTreeNode::new(format!("⌕ {}", index.name), vec![]))
+                    .map(|index| FileTreeNode::new(format!("⌕ {}", index.name), vec![]))
                     .collect();
 
                 let children = [
@@ -161,29 +200,27 @@ fn specification_node(
                 .flatten()
                 .collect();
 
-                let mut node = DbFileTreeNode::new(
+                let mut node = FileTreeNode::new(
                     format!("▤ {}", name(table.descriptor.as_ref(), |d| &d.name)),
                     children,
                 );
                 if let Some(descriptor) = table_descriptor {
                     node = node
-                        .with_context(proto::postgresql::PostgresObjectDescriptor {
-                            descriptor: Some(
-                                proto::postgresql::postgres_object_descriptor::Descriptor::Table(
-                                    descriptor,
-                                ),
-                            ),
+                        .with_context(common::DbObjectDescriptor {
+                            descriptor: Some(common::db_object_descriptor::Descriptor::Postgres(
+                                proto::postgresql::PostgresObjectDescriptor {
+                                    descriptor: Some(
+                                        proto::postgresql::postgres_object_descriptor::Descriptor::Table(descriptor),
+                                    ),
+                                },
+                            )),
                         })
                         .on_enter(move |ctx| {
                             {
                                 let desc = ctx.descriptor;
                                 let mut state =
                                     tokio::task::block_in_place(|| state.blocking_lock());
-                                state.selected_object = Some(common::DbObjectDescriptor {
-                                    descriptor: Some(
-                                        common::db_object_descriptor::Descriptor::Postgres(desc),
-                                    ),
-                                });
+                                state.selected_object = Some(desc);
                             }
                             if let Err(e) = tokio::task::block_in_place(|| {
                                 cmd_pipe.blocking_send(
@@ -196,7 +233,7 @@ fn specification_node(
                 }
                 node
             }
-            None => DbFileTreeNode::new("PostgreSQL: <unspecified>", vec![]),
+            None => FileTreeNode::new("PostgreSQL: <unspecified>", vec![]),
         },
     }
 }
@@ -205,7 +242,7 @@ fn object_node(
     object: common::DbObject,
     state: Arc<Mutex<AppState>>,
     cmd_pipe: tokio::sync::mpsc::Sender<QueryResultCmd>,
-) -> Option<DbFileTreeNode> {
+) -> Option<FileTreeNode<common::DbObjectDescriptor>> {
     object
         .specification
         .map(|spec| specification_node(spec, state, cmd_pipe))
@@ -256,7 +293,7 @@ pub fn DbObjects(props: &DbObjectsProps, mut hooks: Hooks) -> impl Into<AnyEleme
         };
     };
 
-    let nodes: Vec<DbFileTreeNode> = objects
+    let nodes: Vec<FileTreeNode<common::DbObjectDescriptor>> = objects
         .read()
         .iter()
         .cloned()
@@ -289,7 +326,7 @@ pub fn DbObjects(props: &DbObjectsProps, mut hooks: Hooks) -> impl Into<AnyEleme
 
     element! {
         View(width: 100pct, height: 100pct, border_style: BorderStyle::Round, border_color: if focus.get() { Color::Yellow } else { Color::Cyan }) {
-            FileTree::<proto::postgresql::PostgresObjectDescriptor>(
+            FileTree::<common::DbObjectDescriptor>(
                 nodes: nodes,
                 selected_path: selected_path.read().clone(),
                 has_focus: has_focus.get(),

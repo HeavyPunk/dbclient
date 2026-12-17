@@ -26,7 +26,7 @@ pub mod proto {
 
         use crate::core::proto;
 
-        fn bytes_to_hex(bytes: &[u8]) -> String {
+        pub fn bytes_to_hex(bytes: &[u8]) -> String {
             bytes.iter().map(|byte| format!("{byte:02x}")).collect()
         }
 
@@ -51,6 +51,23 @@ pub mod proto {
             proto::common::db_field::Field::Postgres(proto::postgresql::PostgresField {
                 field: Some(field),
             })
+        }
+
+        fn redis_field(
+            field: proto::redis::redis_value::Value,
+        ) -> proto::common::db_field::Field {
+            proto::common::db_field::Field::Redis(proto::redis::RedisValue {
+                value: Some(field),
+            })
+        }
+
+        pub fn redis_record_to_string(rec: &proto::redis::RedisRecordString) -> Option<String> {
+            match &rec.value {
+                Some(proto::redis::RedisValue {
+                    value: Some(proto::redis::redis_value::Value::String(proto::redis::RedisValueString { value: str }))
+                }) => str.clone(),
+                _ => None,
+            }
         }
 
         fn optional_string(input: &str) -> Option<String> {
@@ -179,7 +196,17 @@ pub mod proto {
                         proto::postgresql::postgres_field::Field::Uuid(uuid) => uuid.uuid,
                         proto::postgresql::postgres_field::Field::Xml(xml) => xml.xml,
                     },
-                    _ => None,
+                    proto::common::db_field::Field::Redis(
+                        proto::redis::RedisValue { value: Some(value) }
+                    ) => match value {
+                        proto::redis::redis_value::Value::String(val_str) => {
+                            val_str.value
+                        },
+                        proto::redis::redis_value::Value::Bytes(val_bytes) => {
+                            val_bytes.value.map(|value| bytes_to_hex(&value))
+                        },
+                    },
+                    proto::common::db_field::Field::Postgres(_) | proto::common::db_field::Field::Redis(_) => None,
                 }
             }
         }
@@ -478,7 +505,51 @@ pub mod proto {
                     ) => Ok(proto::common::db_field::Field::Postgres(
                         proto::postgresql::PostgresField { field: None },
                     )),
+
+                    proto::common::db_field::Field::Redis(
+                        proto::redis::RedisValue { value: Some(field) }
+                    ) => match field {
+                        proto::redis::redis_value::Value::String(_) => Ok(redis_field(
+                            proto::redis::redis_value::Value::String(proto::redis::RedisValueString {
+                                value: optional_string(input)
+                            })
+                        )),
+                        proto::redis::redis_value::Value::Bytes(_) => Ok(redis_field(
+                            proto::redis::redis_value::Value::Bytes(proto::redis::RedisValueBytes {
+                                value: parse_hex(input)?
+                            })
+                        )),
+                    },
+                    proto::common::db_field::Field::Redis(
+                        proto::redis::RedisValue { value: None }
+                    ) => Ok(proto::common::db_field::Field::Redis(
+                        proto::redis::RedisValue { value: None }
+                    )),
                 }
+            }
+        }
+
+        impl From<&proto::common::db_field::Field> for proto::postgresql::PostgresField {
+            fn from(value: &proto::common::db_field::Field) -> Self {
+                match value {
+                    proto::common::db_field::Field::Postgres(postgres_field) => postgres_field.clone(),
+                    _ => proto::postgresql::PostgresField::default()
+                }
+            }
+        }
+
+        impl From<&proto::common::db_field::Field> for proto::redis::RedisValue {
+            fn from(value: &proto::common::db_field::Field) -> Self {
+                match value {
+                    proto::common::db_field::Field::Redis(redis_value) => redis_value.clone(),
+                    _ => proto::redis::RedisValue::default()
+                }
+            }
+        }
+
+        impl Into<Option<proto::common::db_field::Field>> for &proto::redis::RedisRecordString {
+            fn into(self) -> Option<proto::common::db_field::Field> {
+                self.value.as_ref().map(|v| proto::common::db_field::Field::Redis(v.clone()))
             }
         }
     }

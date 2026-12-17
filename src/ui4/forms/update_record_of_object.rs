@@ -5,7 +5,7 @@ use iocraft::{
     hooks::{State, UseComponentRect, UseRef, UseState, UseTerminalEvents},
 };
 
-use crate::{core::proto, ui4::app_state::QueryResultCmd};
+use crate::{core::proto::{self, impls::redis_record_to_string}, ui4::{app_state::QueryResultCmd, forms::drafts_into_fields}};
 
 #[derive(Default, Props)]
 pub struct UpdateRecordOfObjectFormProps {
@@ -83,24 +83,20 @@ pub fn UpdateRecordOfObject(
                 }
                 KeyCode::Enter if focused_field.read().is_none() => {
                     let mut committed_fields = fields_for_submit.read().clone();
-                    let valid = committed_fields.iter_mut().all(|field| {
-                        let Some(initial_field) = field.value.field.as_ref() else {
-                            return false;
-                        };
-                        let Ok(new_field) =
-                            proto::common::db_field::Field::field_from_string(
-                                &field.draft,
-                                initial_field,
-                            )
-                        else {
-                            log::warn!(target: "update_record_of_object", "Invalid field value: `{}`", &field.draft);
-                            return false;
-                        };
-                        field.value.field = Some(new_field);
-                        true
-                    });
-                    if !valid {
+                    let drafts = committed_fields
+                        .iter()
+                        .map(|field| field.draft.clone())
+                        .collect::<Vec<_>>();
+                    let initial_fields = committed_fields
+                        .iter()
+                        .map(|field| field.value.clone())
+                        .collect::<Vec<_>>();
+                    let Ok(new_fields) = drafts_into_fields(&drafts, &initial_fields) else {
+                        log::warn!(target: "update_record_of_object", "Invalid field value");
                         return;
+                    };
+                    for (field, new_value) in committed_fields.iter_mut().zip(new_fields) {
+                        field.value = new_value;
                     }
                     let new_record = fields_into_record(&old_record, &committed_fields);
                     tokio::task::block_in_place(|| {
@@ -259,42 +255,64 @@ fn FormTextInput(props: &FormTextInputProps, mut hooks: Hooks) -> impl Into<AnyE
 /// is kept in this adapter and can be extended when another `DbRecord` variant
 /// is added.
 fn record_fields(record: &proto::common::DbRecord) -> Vec<RecordField> {
-    let Some(proto::common::db_record::Specification::Postgres(postgres)) =
-        record.specification.as_ref()
-    else {
-        return vec![];
-    };
-    let Some(proto::postgresql::postgres_record::Record::Table(table)) = postgres.record.as_ref()
-    else {
-        return vec![];
-    };
-    let Some(row) = table.rows.first() else {
-        return vec![];
-    };
-    table
-        .columns
-        .iter()
-        .zip(row.values.iter())
-        .map(|(column, value)| RecordField {
-            name: column.name.clone(),
-            value: proto::common::DbField {
-                field: Some(proto::common::db_field::Field::Postgres(value.clone())),
-            },
-            draft: value
-                .field
-                .as_ref()
-                .map(|field| {
-                    let f: Option<String> = proto::common::db_field::Field::Postgres(
-                        proto::postgresql::PostgresField {
-                            field: Some(field.clone()),
-                        },
-                    )
-                    .into();
-                    f.unwrap_or_default()
+
+    match &record.specification {
+        Some(proto::common::db_record::Specification::Postgres(postgres)) => {
+            let Some(proto::postgresql::postgres_record::Record::Table(table)) = postgres.record.as_ref()
+            else {
+                return vec![];
+            };
+            let Some(row) = table.rows.first() else {
+                return vec![];
+            };
+            table
+                .columns
+                .iter()
+                .zip(row.values.iter())
+                .map(|(column, value)| RecordField {
+                    name: column.name.clone(),
+                    value: proto::common::DbField {
+                        field: Some(proto::common::db_field::Field::Postgres(value.clone())),
+                    },
+                    draft: value
+                        .field
+                        .as_ref()
+                        .map(|field| {
+                            let f: Option<String> = proto::common::db_field::Field::Postgres(
+                                proto::postgresql::PostgresField {
+                                    field: Some(field.clone()),
+                                },
+                            )
+                            .into();
+                            f.unwrap_or_default()
+                        })
+                        .unwrap_or_default(),
                 })
-                .unwrap_or_default(),
-        })
-        .collect()
+                .collect()
+        },
+        Some(proto::common::db_record::Specification::Redis(redis)) => {
+            match &redis.record {
+                Some(proto::redis::redis_record::Record::String(str_record)) =>
+                {
+                    vec![RecordField {
+                        name: "String".to_string(),
+                        value: proto::common::DbField {
+                            field: str_record.into()
+                        },
+                        draft: redis_record_to_string(&str_record).unwrap_or(String::default()),
+                    }]
+                },
+                Some(proto::redis::redis_record::Record::Set(_set)) => todo!(),
+                Some(proto::redis::redis_record::Record::List(_list)) => todo!(),
+                Some(proto::redis::redis_record::Record::Zset(_zset)) => todo!(),
+                Some(proto::redis::redis_record::Record::Hash(_hash)) => todo!(),
+                Some(proto::redis::redis_record::Record::Json(_json)) => todo!(),
+                Some(proto::redis::redis_record::Record::Stream(_stream)) => todo!(),
+                None => todo!(),
+            }
+        },
+        None => todo!(),
+    }
 }
 
 fn fields_into_record(
@@ -302,29 +320,96 @@ fn fields_into_record(
     fields: &[RecordField],
 ) -> proto::common::DbRecord {
     let mut result = record.clone();
-    if let Some(proto::common::db_record::Specification::Postgres(postgres)) =
-        result.specification.as_mut()
-    {
-        if let Some(proto::postgresql::postgres_record::Record::Table(table)) =
-            postgres.record.as_mut()
-        {
-            if let Some(row) = table.rows.first_mut() {
-                row.values = fields
-                    .iter()
-                    .map(|field| match field.value.field.as_ref() {
-                        Some(proto::common::db_field::Field::Postgres(value)) => value.clone(),
-                        None => proto::postgresql::PostgresField::default(),
+    match result.specification.as_mut() {
+        Some(proto::common::db_record::Specification::Postgres(postgres)) => {
+            if let Some(proto::postgresql::postgres_record::Record::Table(table)) =
+                postgres.record.as_mut()
+            {
+                if let Some(row) = table.rows.first_mut() {
+                    row.values = fields
+                        .iter()
+                        .map(|field| match field.value.field.as_ref() {
+                            Some(proto::common::db_field::Field::Postgres(value)) => value.clone(),
+                            _ => proto::postgresql::PostgresField::default(),
+                        })
+                        .collect();
+                }
+            }
+        },
+        Some(proto::common::db_record::Specification::Redis(redis)) => {
+            match redis.record.as_mut() {
+                Some(proto::redis::redis_record::Record::String(str)) => {
+                    if let Some(proto::common::db_field::Field::Redis(val)) = fields.first().and_then(|f| f.value.field.as_ref()) {
+                        str.value = Some(val.clone())
+                    }
+                },
+                Some(proto::redis::redis_record::Record::Json(json)) => {
+                    if let Some(proto::common::db_field::Field::Redis(val)) = fields.first().and_then(|f| f.value.field.as_ref()) {
+                        json.value = Some(val.clone())
+                    }
+                },
+                Some(proto::redis::redis_record::Record::Set(set)) => {
+                    set.value = fields.iter().map(|f| match f.value.field.as_ref() {
+                        Some(proto::common::db_field::Field::Redis(val)) => val.clone(),
+                        _ => proto::redis::RedisValue::default(),
                     })
                     .collect();
-            }
-        }
-    }
+                },
+                Some(proto::redis::redis_record::Record::Zset(zset)) => {
+                    zset.value = fields.iter().map(|f| match f.value.field.as_ref() {
+                        Some(proto::common::db_field::Field::Redis(val)) => val.clone(),
+                        _ => proto::redis::RedisValue::default(),
+                    })
+                    .collect();
+                },
+                Some(proto::redis::redis_record::Record::List(list)) => {
+                    list.value = fields.iter().map(|f| match f.value.field.as_ref() {
+                        Some(proto::common::db_field::Field::Redis(val)) => val.clone(),
+                        _ => proto::redis::RedisValue::default(),
+                    })
+                    .collect();
+                },
+                Some(proto::redis::redis_record::Record::Hash(hash)) => {
+                    hash.value = fields.windows(2).into_iter().map(|f| {
+                        let key = f.get(0).map(|f| {
+                            match f.value.field.as_ref() {
+                                Some(proto::common::db_field::Field::Redis(val)) => val.clone(),
+                                _ => proto::redis::RedisValue::default(),
+                            }
+                        });
+                        let value = f.get(1).map(|f| {
+                            match f.value.field.as_ref() {
+                                Some(proto::common::db_field::Field::Redis(val)) => val.clone(),
+                                _ => proto::redis::RedisValue::default(),
+                            }
+                        });
+                        proto::redis::RedisRecordHashPair {
+                            key: key,
+                            value: value
+                        }
+                    })
+                    .collect();
+                    // if let Some(proto::common::db_field::Field::Redis(val)) = fields.first().and_then(|f| f.value.field.as_ref()) {
+                    //     hash.value = Some(val.clone())
+                    // }
+                },
+                Some(proto::redis::redis_record::Record::Stream(stream)) => {
+                    if let Some(proto::common::db_field::Field::Redis(val)) = fields.first().and_then(|f| f.value.field.as_ref()) {
+                        stream.value = Some(val.clone())
+                    }
+                },
+                None => {},
+            };
+        },
+        None => {},
+    };
     result
 }
 
 pub fn field_type_into_string(field: &proto::common::DbField) -> Option<&'static str> {
     match &field.field {
         Some(proto::common::db_field::Field::Postgres(pg_field)) => pg_field.into_pg_type(),
+        Some(proto::common::db_field::Field::Redis(redis_value)) => redis_value.into_redis_type(),
         None => None,
     }
 }

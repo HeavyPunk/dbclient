@@ -24,12 +24,6 @@ use crate::{
     },
 };
 
-fn postgres_field_from_common(field: &Field) -> proto::postgresql::PostgresField {
-    match field {
-        Field::Postgres(field) => field.clone(),
-    }
-}
-
 #[derive(PartialEq, Clone)]
 enum Popup {
     AddRecordToObject(bool),
@@ -161,7 +155,7 @@ pub fn QueryResult(
                                                                 record: Some(proto::postgresql::postgres_record::Record::Table(proto::postgresql::PostgresRecordTable {
                                                                     columns: columns.iter().map(|c| proto::postgresql::PostgresTableColumn { name: c.clone(), field: None }).collect(),
                                                                     rows: vec![proto::postgresql::PostgresRecordTableRow {
-                                                                        values: row.iter().map(postgres_field_from_common).collect()
+                                                                        values: row.iter().map(proto::postgresql::PostgresField::from).collect()
                                                                     }]
                                                                 }))
                                                             }))
@@ -175,7 +169,7 @@ pub fn QueryResult(
                                                                 record: Some(proto::postgresql::postgres_record::Record::Table(proto::postgresql::PostgresRecordTable {
                                                                     columns: columns.iter().map(|c| proto::postgresql::PostgresTableColumn { name: c.clone(), field: None }).collect(),
                                                                     rows: vec![proto::postgresql::PostgresRecordTableRow {
-                                                                        values: row.iter().map(postgres_field_from_common).collect()
+                                                                        values: row.iter().map(proto::postgresql::PostgresField::from).collect()
                                                                     }]
                                                                 }))
                                                             }))
@@ -196,7 +190,88 @@ pub fn QueryResult(
                                 )
                             }
                         }
-                    }
+                    },
+                    Some(proto::common::db_record::Specification::Redis(redis_record)) => {
+                        element! {
+                            View(width: 100pct, height: 100pct) {
+                                #(
+                                    match redis_record.record.as_ref() {
+                                        Some(proto::redis::redis_record::Record::String(redis_str)) => {
+                                            let table_callback_state_on_update = props.state.clone();
+                                            let cmd_sender = props.cmd_pipe.clone();
+                                            element! {
+                                                TableView(
+                                                    columns: vec!["String".to_string()],
+                                                    rows: if let Some(val) = &redis_str.value {
+                                                        vec![vec![Field::Redis(val.clone())]]
+                                                    } else {
+                                                        Vec::new()
+                                                    },
+                                                    has_focus: tokio::task::block_in_place(|| props.state.blocking_lock().focus_widget == crate::ui4::app_state::Widget::QueryResult),
+                                                    on_update_row: Some(table_event_handler(move |columns, row| {
+                                                        let mut state_guard = tokio::task::block_in_place(|| table_callback_state_on_update.blocking_lock());
+                                                        let initial_record = proto::common::DbRecord {
+                                                            specification: Some(proto::common::db_record::Specification::Redis(proto::redis::RedisRecord {
+                                                                record: Some(proto::redis::redis_record::Record::String(proto::redis::RedisRecordString {
+                                                                    value: row.get(0).map(proto::redis::RedisValue::from)
+                                                                }))
+                                                            }))
+                                                        };
+                                                        render_popup.set(Some(Popup::UpdateRecordOfObject(initial_record)));
+                                                        state_guard.focus_widget = crate::ui4::app_state::Widget::AnyPopup;
+                                                    })),
+                                                    on_delete_row: Some(table_event_handler(move |columns, row| {
+                                                        let cmd = QueryResultCmd::RemoveRecordFromObject(proto::common::DbRecord {
+                                                            specification: Some(proto::common::db_record::Specification::Redis(proto::redis::RedisRecord {
+                                                                record: Some(proto::redis::redis_record::Record::String(proto::redis::RedisRecordString {
+                                                                    value: row.get(0).map(proto::redis::RedisValue::from)
+                                                                }))
+                                                            }))
+                                                        });
+                                                        tokio::task::block_in_place(|| cmd_sender.as_ref().and_then(|ch| Some(ch.blocking_send(cmd))));
+                                                    }))
+                                                )
+                                            }
+                                        },
+                                        Some(proto::redis::redis_record::Record::Set(redis_set)) => {
+                                            let table_callback_state_on_update = props.state.clone();
+                                            let cmd_sender = props.cmd_pipe.clone();
+                                            element! {
+                                                TableView(
+                                                    columns: vec!["Set".to_string()],
+                                                    rows: redis_set.value.iter().map(|v| {
+                                                        vec![Field::Redis(v.clone())]
+                                                    }).collect::<Vec<Vec<_>>>(),
+                                                    has_focus: tokio::task::block_in_place(|| props.state.blocking_lock().focus_widget == crate::ui4::app_state::Widget::QueryResult),
+                                                    on_delete_row: Some(table_event_handler(move |columns, row| {
+                                                        let Some(redis_value): Option<proto::redis::RedisValue> = row.get(0).map(proto::redis::RedisValue::from) else {
+                                                            return;
+                                                        };
+
+                                                        let cmd = QueryResultCmd::RemoveRecordFromObject(proto::common::DbRecord {
+                                                            specification: Some(proto::common::db_record::Specification::Redis(proto::redis::RedisRecord {
+                                                                record: Some(proto::redis::redis_record::Record::Set(proto::redis::RedisRecordSet {
+                                                                    value: vec![redis_value],
+                                                                }))
+                                                            }))
+                                                        });
+                                                        tokio::task::block_in_place(|| cmd_sender.as_ref().and_then(|ch| Some(ch.blocking_send(cmd))));
+                                                    })),
+                                                )
+                                            }
+                                        },
+                                        _ => element! {
+                                            TableView(
+                                                columns: Vec::<String>::new(),
+                                                rows: Vec::<Vec<Field>>::new(),
+                                                has_focus: false,
+                                            )
+                                        },
+                                    }
+                                )
+                            }
+                        }
+                    },
                     _ =>
                         element! {
                             View {

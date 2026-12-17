@@ -6,6 +6,7 @@ use crate::core::proto;
 pub enum ConnectorError {
     InvalidRequest(&'static str),
     PostgresError(tokio_postgres::Error),
+    RedisError(redis::RedisError),
 }
 
 impl fmt::Display for ConnectorError {
@@ -13,6 +14,7 @@ impl fmt::Display for ConnectorError {
         match self {
             ConnectorError::InvalidRequest(s) => write!(f, "invalid request: {s}"),
             ConnectorError::PostgresError(e) => write!(f, "postgres error: {e}"),
+            ConnectorError::RedisError(e) => write!(f, "redis error: {e}"),
         }
     }
 }
